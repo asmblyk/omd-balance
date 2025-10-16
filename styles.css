@@ -1,0 +1,20 @@
+html,body{margin:0;height:100%;background:#0c0d10;overflow:hidden}
+canvas{display:block}
+#hud{
+  position:fixed;left:12px;top:12px;z-index:5;display:flex;gap:10px;align-items:center;
+  padding:6px 10px;border-radius:10px;background:rgba(10,12,18,.55);
+  border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);
+  color:#e9f1ff;font:12px/1 "Space Grotesk",system-ui,sans-serif;user-select:none;white-space:nowrap
+}
+#hud .total{font:700 18px/1 "JetBrains Mono",ui-monospace,monospace;color:#cfe7ff;padding-right:6px;border-right:1px solid rgba(255,255,255,.14)}
+#hud .item{display:flex;gap:4px;align-items:baseline}
+#hud .k{opacity:.78}
+#hud .v{font:700 13px/1 "JetBrains Mono",ui-monospace,monospace}
+#hud.flash .total{animation:flash .25s ease}
+@keyframes flash{0%{text-shadow:none}40%{text-shadow:0 0 14px rgba(180,220,255,.95)}100%{text-shadow:0 0 8px rgba(180,220,255,.35)}}
+#help{
+  position:fixed;left:12px;bottom:12px;z-index:5;padding:6px 10px;border-radius:10px;
+  background:rgba(10,12,18,.45);border:1px solid rgba(255,255,255,.12);color:#d5e4ff;
+  font:12px/1.2 "Space Grotesk",system-ui,sans-serif;
+}
+#help kbd{padding:2px 6px;border-radius:6px;border:1px solid rgba(255,255,255,.16);opacity:.85}

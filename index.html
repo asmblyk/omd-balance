@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OMD Balance — Poster Mode (Ortho+Orbit)</title>
+  <style>
+    html,body{margin:0;height:100%;background:#0b0d12;overflow:hidden;}
+    #hud{
+      position:fixed;left:16px;top:16px;z-index:20;
+      font:12px/1.4 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+      color:#e9eef9;background:rgba(0,0,0,.45);backdrop-filter:blur(6px);
+      border:1px solid rgba(255,255,255,.12);border-radius:10px;padding:10px 12px;max-width:38vw
+    }
+    #hud h1{margin:0 0 6px 0;font:600 12px/1 ui-sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#9fb6ff}
+    #hud .row{display:flex;gap:10px;flex-wrap:wrap}
+    #hud .pill{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:4px 8px}
+    #hud .score{font-weight:700;color:#fff}
+    #hud .muted{opacity:.85}
+    #hud.hidden{display:none}
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <h1>OMD Balance — Controls</h1>
+    <div class="row muted">
+      <div class="pill">LS: Move</div>
+      <div class="pill">L2 / R2: Rotate Object</div>
+      <div class="pill">RS: Orbit Camera</div>
+      <div class="pill">L1 / R1 or Q/E: Zoom</div>
+      <div class="pill">✕ / Space: Drop</div>
+      <div class="pill">Options / R: Reset</div>
+      <div class="pill">□ / △: Height</div>
+      <div class="pill">A / Shift+A: Aspect</div>
+      <div class="pill">G: BG color</div>
+      <div class="pill">H: HUD</div>
+      <div class="pill">P: Export PNG</div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div class="pill"><span class="muted">Total</span> <span id="hudTotal" class="score">0.0</span></div>
+      <div class="pill"><span class="muted">Golden</span> <span id="hudPhi" class="score">0</span></div>
+      <div class="pill"><span class="muted">Vertical</span> <span id="hudVert" class="score">0</span></div>
+      <div class="pill"><span class="muted">Stability</span> <span id="hudStab" class="score">0</span></div>
+      <div class="pill"><span class="muted">Height</span> <span id="hudH" class="score">0</span></div>
+    </div>
+  </div>
+
+  <!-- libs -->
+  <script src="./three.min.js"></script>
+  <script src="./GLTFLoader.js"></script>
+  <script src="./BufferGeometryUtils.js"></script>
+  <script src="./cannon.min.js"></script>
+
+  <!-- r149 EffectComposer shims -->
+  <script>
+  if (!THREE.Pass){ class Pass{constructor(){this.enabled=true;this.needsSwap=true;this.clear=false;this.renderToScreen=false;} setSize(){} render(){console.error('THREE.Pass.render must be implemented');}} THREE.Pass=Pass; }
+  if (!THREE.CopyShader){ THREE.CopyShader={uniforms:{tDiffuse:{value:null},opacity:{value:1}},vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,fragmentShader:`uniform float opacity;uniform sampler2D tDiffuse;varying vec2 vUv;void main(){gl_FragColor=opacity*texture2D(tDiffuse,vUv);}`};}
+  class FSQ{constructor(m){this.c=new THREE.OrthographicCamera(-1,1,1,-1,0,1);this.s=new THREE.Scene();this.q=new THREE.Mesh(new THREE.PlaneGeometry(16,16),m);this.s.add(this.q);} get material(){return this.q.material;} set material(v){this.q.material=v;} render(r,t){r.setRenderTarget(t||null);r.render(this.s,this.c);} dispose(){this.q.geometry.dispose();}}
+  if (!THREE.ShaderPass){ class ShaderPass extends THREE.Pass{constructor(shader,tid){super();this.textureID=tid||'tDiffuse';
+    if(shader instanceof THREE.ShaderMaterial){this.uniforms=shader.uniforms;this.material=shader;}
+    else{this.uniforms=THREE.UniformsUtils.clone(shader.uniforms);this.material=new THREE.ShaderMaterial({defines:shader.defines||{},uniforms:this.uniforms,vertexShader:shader.vertexShader,fragmentShader:shader.fragmentShader});}
+    this.fsq=new FSQ(this.material);} render(r,w,rd){if(this.uniforms[this.textureID]) this.uniforms[this.textureID].value=rd.texture; if(this.renderToScreen){if(this.clear){r.setRenderTarget(null);r.clear();} this.fsq.render(r,null);} else {if(this.clear){r.setRenderTarget(w);r.clear();} this.fsq.render(r,w);} } } THREE.ShaderPass=ShaderPass; }
+  if (!THREE.RenderPass){ class RenderPass extends THREE.Pass{constructor(scene,camera,cc=null,ca=0){super();this.scene=scene;this.camera=camera;this.cc=cc;this.ca=ca;this._oc=new THREE.Color();this._oa=0;this.needsSwap=false;} render(r,w){const oa=r.autoClear;r.autoClear=false;if(this.cc!==null){r.getClearColor(this._oc);this._oa=r.getClearAlpha();r.setClearColor(this.cc,this.ca);r.clear(true,true,true);} r.setRenderTarget(this.renderToScreen?null:w); r.render(this.scene,this.camera); if(this.cc!==null) r.setClearColor(this._oc,this._oa); r.autoClear=oa;}} THREE.RenderPass=RenderPass;}
+  </script>
+  <script src="./EffectComposer.js"></script>
+
+  <!-- app -->
+  <script>
+  (function(){
+    // ---------- assets ----------
+    const ASSET_PREFIX="./";
+    const GLB_LIST=[
+      "hair_tools_air_dryer.glb",
+      "office_lamp.glb",
+      "vase_bottle.glb",
+      "victorian_chair.glb",
+      "women_stone_bust.glb"
+    ];
+
+    // ---------- scene ----------
+    const scene=new THREE.Scene();
+    const BG_COLORS=[0x65ff3a,0xff2d2d,0x00c8ff,0xffe552];
+    let bgIndex=1; scene.background=new THREE.Color(BG_COLORS[bgIndex]);
+
+    // ---------- ORTHOGRAPHIC + SMOOTH ORBIT ----------
+    const BASE_HALF_HEIGHT=5.2;              // 見せたい画面の“縦半径”
+    const camera=new THREE.OrthographicCamera(-1,1,1,-1,0.1,200);
+    const camTarget=new THREE.Vector3(0,1.3,0);
+
+    // オービット（極座標）：ゆっくり回り込み
+    const CAM_RADIUS=12.0;                    // カメラ距離（オービットは距離固定）
+    let sphNow = new THREE.Spherical(CAM_RADIUS, THREE.MathUtils.degToRad(68), THREE.MathUtils.degToRad(-15));
+    let sphGoal= sphNow.clone();
+    const ORBIT_SPEED=0.012;                  // 右スティック→角速度
+    const ORBIT_DAMP =0.12;                   // 追従の緩さ
+    const PHI_MIN=THREE.MathUtils.degToRad(35);
+    const PHI_MAX=THREE.MathUtils.degToRad(85);
+
+    function placeCamera(){
+      const off=new THREE.Vector3().setFromSpherical(sphNow);
+      camera.position.copy(camTarget).add(off);
+      camera.lookAt(camTarget);
+    }
+    function orbitCamera(dTheta,dPhi){
+      sphGoal.theta -= dTheta;
+      sphGoal.phi   = THREE.MathUtils.clamp(sphGoal.phi - dPhi, PHI_MIN, PHI_MAX);
+    }
+
+    // ズーム（正投影のサイズ変更）：目標値に指数スケールで寄せる
+    let camZoom=1.0, camZoomGoal=1.0;
+    const ZOOM_DAMP=0.12;                     // ズーム追従の緩さ
+    function zoomCamera(step){                // step: -1〜+1
+      camZoomGoal = THREE.MathUtils.clamp(camZoomGoal * Math.exp(step*0.35), 0.40, 4.0);
+    }
+
+    // ---------- renderer / composer ----------
+    const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+    renderer.setSize(innerWidth,innerHeight);
+    renderer.outputEncoding=THREE.sRGBEncoding;
+    renderer.toneMapping=THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure=1.15;
+    renderer.shadowMap.enabled=true;
+    document.body.appendChild(renderer.domElement);
+
+    const composer=new THREE.EffectComposer(renderer);
+    composer.addPass(new THREE.RenderPass(scene,camera));
+
+    // ----- aspect framing -----
+    const ASP_PRESETS=[null,16/9,5/3,4/3,1]; // 0=FILL
+    const ASP_LABELS =["FILL","16:9","5:3","4:3","1:1"];
+    let aspIndex=0;
+    let viewport={x:0,y:0,w:innerWidth,h:innerHeight};
+
+    function updateOrthoFrustum(){
+      const aspect = viewport.w/viewport.h;
+      const halfH  = BASE_HALF_HEIGHT / camZoom;
+      const halfW  = halfH * aspect;
+      camera.left  = -halfW;
+      camera.right =  halfW;
+      camera.top   =  halfH;
+      camera.bottom= -halfH;
+      camera.updateProjectionMatrix();
+    }
+    function applyAspect(){
+      const winW=innerWidth, winH=innerHeight;
+      const targetA=ASP_PRESETS[aspIndex];
+      if (!targetA){
+        viewport={x:0,y:0,w:winW,h:winH};
+      }else{
+        const winA=winW/winH; let w,h;
+        if(winA>=targetA){ h=winH; w=Math.round(h*targetA); }
+        else{ w=winW; h=Math.round(w/targetA); }
+        viewport={x:Math.floor((winW-w)/2), y:Math.floor((winH-h)/2), w, h};
+      }
+      renderer.setSize(winW,winH);
+      composer.setSize(viewport.w,viewport.h);
+      updateOrthoFrustum();
+    }
+    applyAspect();
+    placeCamera();
+
+    // ----- lights & floor & faint grid -----
+    scene.add(new THREE.HemisphereLight(0xffffff,0x111622,0.6));
+    const key=new THREE.DirectionalLight(0xffffff,1.2); key.position.set(4,6.5,2); key.castShadow=true;
+    key.shadow.mapSize.set(2048,2048); key.shadow.camera.near=0.1; key.shadow.camera.far=60; scene.add(key);
+    const fill=new THREE.DirectionalLight(0xffffff,0.45); fill.position.set(-4,4.5,-3); scene.add(fill);
+    const rim =new THREE.DirectionalLight(0xffffff,0.5);  rim.position.set(-1.5,6.5,6);  scene.add(rim);
+
+    const floor=new THREE.Mesh(new THREE.PlaneGeometry(20,20), new THREE.ShadowMaterial({opacity:0.35}));
+    floor.rotation.x=-Math.PI/2; floor.position.y=-0.01; floor.receiveShadow=true; scene.add(floor);
+
+    // 薄いグリッド（床の少し上）
+    const grid=new THREE.GridHelper(8, 16, 0xffffff, 0xffffff); // size=8, divisions=16
+    grid.rotation.y = 0;
+    grid.position.y = 0.002;
+    if (Array.isArray(grid.material)) grid.material.forEach(m=>{ m.transparent=true; m.opacity=0.15; });
+    else { grid.material.transparent=true; grid.material.opacity=0.15; }
+    scene.add(grid);
+
+    // ---------- physics ----------
+    const world=new CANNON.World();
+    world.broadphase=new CANNON.SAPBroadphase(world);
+    world.gravity.set(0,-9.82,0);
+    world.allowSleep=true; world.sleepSpeedLimit=0.12; world.sleepTimeLimit=0.6;
+    world.solver.iterations=20; world.solver.tolerance=0.001;
+
+    const matGround=new CANNON.Material('ground');
+    const matObj   =new CANNON.Material('obj');
+    world.addContactMaterial(new CANNON.ContactMaterial(matGround,matObj,{friction:1.2,restitution:0}));
+    world.addContactMaterial(new CANNON.ContactMaterial(matObj,matObj,{friction:0.9,restitution:0}));
+    world.defaultContactMaterial.friction=0.8;
+
+    const groundBody=new CANNON.Body({mass:0,material:matGround,shape:new CANNON.Box(new CANNON.Vec3(3.4,0.2,3.4))});
+    groundBody.position.set(0,-0.2,0); world.addBody(groundBody);
+    (function addWalls(){ const h=2.4,t=0.2,w=3.4,defs=[
+      {pos:[-w-t,h/2,0],half:[t,h/2,w]},{pos:[w+t,h/2,0],half:[t,h/2,w]},
+      {pos:[0,h/2,-w-t],half:[w,h/2,t]},{pos:[0,h/2,w+t],half:[w,h/2,t]},
+    ]; for(const d of defs){const b=new CANNON.Body({mass:0,material:matGround}); b.addShape(new CANNON.Box(new CANNON.Vec3(...d.half))); b.position.set(...d.pos); world.addBody(b);} })();
+
+    // ---------- models ----------
+    const loader=new THREE.GLTFLoader();
+    const catalog=[]; const thumbs=new THREE.Group(); scene.add(thumbs);
+    let selected=0, firstReady=false;
+
+    function beautifyMaterial(mat){
+      if(!mat||!mat.isMeshStandardMaterial) return mat;
+      const p=new THREE.MeshPhysicalMaterial();
+      p.color.copy(mat.color);
+      p.roughness=Math.max(0.12, Math.min(0.9, mat.roughness ?? 0.6));
+      p.metalness=Math.min(0.2, mat.metalness ?? 0.05);
+      p.clearcoat=0.35; p.clearcoatRoughness=0.6; p.envMapIntensity=1.0;
+      if(mat.map) p.map=mat.map; if(mat.normalMap) p.normalMap=mat.normalMap;
+      return p;
+    }
+    function buildCompoundBoxes(root){
+      root.updateMatrixWorld(true);
+      const shapes=[], box=new THREE.Box3(), size=new THREE.Vector3(), center=new THREE.Vector3(), q=new THREE.Quaternion();
+      root.traverse(o=>{
+        if(!o.isMesh||!o.geometry) return;
+        box.setFromObject(o); box.getSize(size); box.getCenter(center);
+        const vol=size.x*size.y*size.z; if(!isFinite(vol)||vol<1e-4) return;
+        const shrink=0.97;
+        const half=new CANNON.Vec3(
+          Math.max(0.02,0.5*size.x*shrink),
+          Math.max(0.02,0.5*size.y*shrink),
+          Math.max(0.02,0.5*size.z*shrink)
+        );
+        const offset=new CANNON.Vec3(center.x,center.y,center.z);
+        o.getWorldQuaternion(q); const orientation=new CANNON.Quaternion(q.x,q.y,q.z,q.w);
+        shapes.push({shape:new CANNON.Box(half),offset,orientation});
+      });
+      return shapes;
+    }
+
+    GLB_LIST.forEach((name,i)=>{
+      loader.load(ASSET_PREFIX+name,(glb)=>{
+        const template=glb.scene||glb.scenes?.[0];
+        template.traverse(o=>{ if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; if(o.material){ o.material=beautifyMaterial(o.material);} }});
+        const shapes=buildCompoundBoxes(template.clone(true));
+        catalog[i]={template,shapes};
+        const t=template.clone(true); t.position.set(-5+i*2.5,0.2,-5.5); thumbs.add(t);
+        if(!firstReady){ firstReady=true; selected=i; makeGhostFrom(i); }
+      },undefined,err=>console.warn("[GLTF-ERROR]",name,String(err)));
+    });
+
+    // ---------- ghost & spawn ----------
+    let ghost=null;
+    function makeGhostFrom(idx){
+      if(ghost){ scene.remove(ghost); ghost.traverse(m=>{ if(m.material&&m.material.dispose) m.material.dispose();}); ghost=null; }
+      if(!catalog[idx]) return;
+      const g=catalog[idx].template.clone(true);
+      g.traverse(o=>{ if(o.isMesh){ const m=o.material.clone(); m.transparent=true; m.opacity=0.35; o.material=m; o.castShadow=false; o.receiveShadow=false; }});
+      ghost=g; scene.add(ghost);
+    }
+    const objects=[];
+    let spawnX=0, spawnZ=0, spawnY=2.0, spawnYaw=0;
+    const CLAMP=3.2, MOVE=0.18, MOVE_FINE=0.06, ROT=0.08, ROT_FINE=0.03;
+
+    function spawn(i){
+      if(!catalog[i]) return;
+      const mesh=catalog[i].template.clone(true);
+      mesh.position.set(spawnX,spawnY,spawnZ); mesh.rotation.set(0,spawnYaw,0); scene.add(mesh);
+      const body=new CANNON.Body({mass:1.3,material:matObj,linearDamping:0.32,angularDamping:0.45});
+      for(const s of catalog[i].shapes){ body.addShape(s.shape,s.offset,s.orientation); }
+      body.position.set(mesh.position.x,mesh.position.y,mesh.position.z);
+      body.quaternion.setFromEuler(0,spawnYaw,0,'XYZ');
+      world.addBody(body); objects.push({mesh,body});
+    }
+    function chooseObject(i){ selected=(i+GLB_LIST.length)%GLB_LIST.length; spawnX=0; spawnZ=0; spawnYaw=0; makeGhostFrom(selected); }
+
+    // ---------- landing guides ----------
+    const reticle=new THREE.Mesh(
+      new THREE.RingGeometry(0.22,0.28,48),
+      new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:0.55,side:THREE.DoubleSide})
+    );
+    reticle.rotation.x=-Math.PI/2; reticle.position.y=0.001; scene.add(reticle);
+    const dropMat=new THREE.LineBasicMaterial({color:0xffffff,transparent:true,opacity:0.35});
+    const dropGeo=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]);
+    const dropLine=new THREE.Line(dropGeo,dropMat); scene.add(dropLine);
+    function updateGuides(){
+      reticle.position.set(spawnX,0.001,spawnZ);
+      dropGeo.setFromPoints([ new THREE.Vector3(spawnX,spawnY,spawnZ), new THREE.Vector3(spawnX,0.001,spawnZ) ]);
+    }
+
+    // ---------- input ----------
+    addEventListener('keydown',e=>{
+      const k=e.key.toLowerCase(), fine=e.shiftKey;
+      if(k>='1'&&k<='5') chooseObject(parseInt(k)-1);
+      if(k===' ') spawn(selected);
+      if(k==='r'){ for(const o of objects){ scene.remove(o.mesh); world.removeBody(o.body);} objects.length=0; spawnX=0; spawnZ=0; spawnY=2.0; spawnYaw=0; makeGhostFrom(selected); }
+      if(k==='[') spawnYaw -= (fine?ROT_FINE:ROT);
+      if(k===']') spawnYaw += (fine?ROT_FINE:ROT);
+      if(k==='arrowleft')  spawnX -= (fine?MOVE_FINE:MOVE);
+      if(k==='arrowright') spawnX += (fine?MOVE_FINE:MOVE);
+      if(k==='arrowup')    spawnZ -= (fine?MOVE_FINE:MOVE);
+      if(k==='arrowdown')  spawnZ += (fine?MOVE_FINE:MOVE);
+      if(k==='pageup')   spawnY = Math.min(4.5, spawnY+0.15);
+      if(k==='pagedown') spawnY = Math.max(0.9, spawnY-0.15);
+      if(k==='q') zoomCamera(-1);
+      if(k==='e') zoomCamera(+1);
+      if(k==='h') document.getElementById('hud')?.classList.toggle('hidden');
+      if(k==='g'){ bgIndex=(bgIndex+1)%BG_COLORS.length; scene.background.set(BG_COLORS[bgIndex]); }
+      if(k==='a' && !e.shiftKey){ aspIndex=(aspIndex+1)%ASP_PRESETS.length; applyAspect(); console.log('[Aspect]',ASP_LABELS[aspIndex]); }
+      if(k==='a' &&  e.shiftKey){ aspIndex=(aspIndex-1+ASP_PRESETS.length)%ASP_PRESETS.length; applyAspect(); console.log('[Aspect]',ASP_LABELS[aspIndex]); }
+      if(k==='p') exportPNG(3000);
+    });
+
+    // gamepad: RS=orbit, L1/R1=zoom, L2/R2=回転
+    const STICK_DZ=0.18, TRIG_DZ=0.15;
+    const dz=(v,d=STICK_DZ)=> (Math.abs(v)<d?0:(v>0?(v-d):(v+d))/(1-d));
+    let prevX=false, prevReset=false, lastSpawnTime=0;
+    let prevDLeft=false, prevDRight=false, prevDUp=false, prevDDown=false;
+    function pollGamepad(){
+      const pads=navigator.getGamepads?navigator.getGamepads():[]; const gp=pads&&pads[0]; if(!gp) return;
+      const ax=gp.axes||[], bt=gp.buttons||[], std=(gp.mapping==='standard');
+      // 左スティック：配置
+      spawnX += dz(ax[0]||0)*0.14; spawnZ += dz(ax[1]||0)*0.14;
+      // 右スティック：カメラ回り込み
+      let rx=0,ry=0; if(std){rx=dz(ax[2]||0); ry=dz(ax[3]||0);} else { let best=0,p=[2,3]; for(const q of [[2,3],[3,4],[4,5]]){ const s=Math.abs(ax[q[0]]||0)+Math.abs(ax[q[1]]||0); if(s>best){best=s;p=q;} } rx=dz(ax[p[0]]||0); ry=dz(ax[p[1]]||0); }
+      if(rx||ry) orbitCamera(rx*ORBIT_SPEED, ry*ORBIT_SPEED);
+      // トリガ：回転
+      const L2v=bt[6]?.value||0, R2v=bt[7]?.value||0;
+      const L2=L2v>TRIG_DZ?(L2v-TRIG_DZ)/(1-TRIG_DZ):0; const R2=R2v>TRIG_DZ?(R2v-TRIG_DZ)/(1-TRIG_DZ):0;
+      if(L2||R2) spawnYaw += (R2-L2)*0.05;
+      // ズーム：L1/R1
+      const L1=!!bt[4]?.pressed, R1=!!bt[5]?.pressed;
+      if(L1||R1){ const amt=(R1?1:0)-(L1?1:0); zoomCamera(amt*0.6); }
+      // 高さ
+      if (bt[2]?.pressed) spawnY=Math.max(0.9,spawnY-0.10);
+      if (bt[3]?.pressed) spawnY=Math.min(4.5,spawnY+0.10);
+      // D-Pad：オブジェクト/背景
+      const dUp=!!bt[12]?.pressed,dDown=!!bt[13]?.pressed,dLeft=!!bt[14]?.pressed,dRight=!!bt[15]?.pressed;
+      if(dLeft&&!prevDLeft) chooseObject(selected-1); if(dRight&&!prevDRight) chooseObject(selected+1);
+      if(dUp&&!prevDUp){ bgIndex=(bgIndex+1)%BG_COLORS.length; scene.background.set(BG_COLORS[bgIndex]); }
+      if(dDown&&!prevDDown){ bgIndex=(bgIndex-1+BG_COLORS.length)%BG_COLORS.length; scene.background.set(BG_COLORS[bgIndex]); }
+      prevDUp=dUp; prevDDown=dDown; prevDLeft=dLeft; prevDRight=dRight;
+      // ドロップ
+      const X=!!bt[0]?.pressed, now=performance.now(); if(X&&!prevX&&(now-lastSpawnTime>160)){ spawn(selected); lastSpawnTime=now; } prevX=X;
+      // リセット
+      const reset=!!bt[9]?.pressed||!!bt[8]?.pressed; if(reset&&!prevReset){ for(const o of objects){ scene.remove(o.mesh); world.removeBody(o.body);} objects.length=0; spawnX=0; spawnZ=0; spawnY=2.0; spawnYaw=0; makeGhostFrom(selected);} prevReset=reset;
+    }
+    addEventListener("gamepadconnected",e=>console.log("[Gamepad] connected:",e.gamepad.id));
+
+    // ---------- HUD scoring ----------
+    const PHI=(1+Math.sqrt(5))/2;
+    const hud={ total:document.getElementById('hudTotal'), phi:document.getElementById('hudPhi'), vert:document.getElementById('hudVert'), stab:document.getElementById('hudStab'), h:document.getElementById('hudH'), root:document.getElementById('hud') };
+    function computeScores(){
+      let minX=1e9,minY=1e9,minZ=1e9,maxX=-1e9,maxY=-1e9,maxZ=-1e9,vSum=0,n=0,tiltSum=0;
+      for(const o of objects){
+        const b=new THREE.Box3().setFromObject(o.mesh);
+        minX=Math.min(minX,b.min.x); minY=Math.min(minY,b.min.y); minZ=Math.min(minZ,b.min.z);
+        maxX=Math.max(maxX,b.max.x); maxY=Math.max(maxY,b.max.y); maxZ=Math.max(maxZ,b.max.z);
+        vSum += o.body.velocity.length(); n++;
+        const wu=o.body.quaternion.vmult(new CANNON.Vec3(0,1,0));
+        const dot=Math.max(-1,Math.min(1,(wu.y)/(wu.length()))); // 上向き成分
+        const ang=Math.acos(dot); const err=Math.min(ang,Math.abs(Math.PI-ang)); tiltSum+=err;
+      }
+      if(n===0) return {phiScore:0,verticalScore:0,stabilityScore:0,heightScore:0,total:0};
+      const w=Math.max(0.001,maxX-minX), h=Math.max(0.001,maxY-minY), ratio=h/w, phiErr=Math.abs(ratio-PHI);
+      const phiScore=Math.max(0,100-phiErr*100);
+      const verticalScore=Math.max(0,100-((tiltSum/n)*120));
+      const stabilityScore=Math.max(0,100-((vSum/n)*420));
+      const heightScore=Math.min(100,h*12);
+      const total=(phiScore*0.35)+(verticalScore*0.25)+(stabilityScore*0.25)+(heightScore*0.15);
+      return {phiScore,verticalScore,stabilityScore,heightScore,total};
+    }
+    function updateHUD(s){
+      const clamp=v=>Math.max(0,Math.min(100,v));
+      const t=clamp(s.total),p=clamp(s.phiScore),v=clamp(s.verticalScore),b=clamp(s.stabilityScore),hh=clamp(s.heightScore);
+      const prev=parseFloat(hud.total.textContent)||0;
+      hud.total.textContent=t.toFixed(1); hud.phi.textContent=p.toFixed(0); hud.vert.textContent=v.toFixed(0); hud.stab.textContent=b.toFixed(0); hud.h.textContent=hh.toFixed(0);
+      if(t>prev){ hud.root.classList.remove('flash'); void hud.root.offsetWidth; hud.root.classList.add('flash'); }
+    }
+
+    // ---------- export ----------
+    async function exportPNG(width=2048){
+      const targetA = ASP_PRESETS[aspIndex] || (innerWidth/innerHeight);
+      const w=width, h=Math.round(w/targetA);
+      const prevPR=renderer.getPixelRatio(); const prevSize=new THREE.Vector2(); renderer.getSize(prevSize);
+      const prevViewport={...viewport}; const prevZoom=camZoom, prevSph=sphNow.clone(), prevGoal=sphGoal.clone();
+      renderer.setPixelRatio(1); renderer.setSize(w,h,false);
+      viewport={x:0,y:0,w,h}; camZoom=1.0; camZoomGoal=1.0; updateOrthoFrustum(); composer.setSize(w,h);
+      renderer.setScissorTest(true); renderer.setViewport(0,0,w,h); renderer.setScissor(0,0,w,h);
+      composer.render();
+      const url=renderer.domElement.toDataURL('image/png'); const a=document.createElement('a'); a.href=url; a.download=`poster_${w}x${h}.png`; a.click();
+      renderer.setScissorTest(false);
+      renderer.setPixelRatio(prevPR); renderer.setSize(prevSize.x,prevSize.y,false);
+      viewport=prevViewport; camZoom=prevZoom; camZoomGoal=prevZoom; sphNow.copy(prevSph); sphGoal.copy(prevGoal);
+      updateOrthoFrustum(); applyAspect();
+    }
+
+    // ---------- loop ----------
+    function animate(){
+      requestAnimationFrame(animate);
+      pollGamepad();
+
+      // smooth orbit
+      sphNow.theta += (sphGoal.theta - sphNow.theta)*ORBIT_DAMP;
+      sphNow.phi   += (sphGoal.phi   - sphNow.phi  )*ORBIT_DAMP;
+      placeCamera();
+
+      // smooth zoom
+      camZoom += (camZoomGoal - camZoom)*ZOOM_DAMP;
+      updateOrthoFrustum();
+
+      // clamp & ghost
+      spawnX=Math.max(-CLAMP,Math.min(CLAMP,spawnX));
+      spawnZ=Math.max(-CLAMP,Math.min(CLAMP,spawnZ));
+      if(ghost){ ghost.position.set(spawnX,spawnY,spawnZ); ghost.rotation.set(0,spawnYaw,0); }
+      updateGuides();
+
+      world.step(1/60);
+      for(const o of objects){ o.mesh.position.copy(o.body.position); const q=o.body.quaternion; o.mesh.quaternion.set(q.x,q.y,q.z,q.w); }
+
+      updateHUD(computeScores());
+
+      renderer.setScissorTest(true);
+      renderer.setViewport(viewport.x,viewport.y,viewport.w,viewport.h);
+      renderer.setScissor (viewport.x,viewport.y,viewport.w,viewport.h);
+      composer.render();
+      renderer.setScissorTest(false);
+    }
+    animate();
+
+    addEventListener('resize', applyAspect);
+  })();
+  </script>
+</body>
+</html>
